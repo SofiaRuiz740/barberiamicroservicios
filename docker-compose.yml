@@ -1,0 +1,118 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: barberia-postgres
+    environment:
+      POSTGRES_USER: barber
+      POSTGRES_PASSWORD: barber
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init-multiple-dbs.sh
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U barber" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: barberia-rabbitmq
+    ports:
+      - "15672:15672"
+    healthcheck:
+      test: [ "CMD", "rabbitmq-diagnostics", "check_running" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  discovery-server:
+    build:
+      context: .
+      dockerfile: discovery-server/Dockerfile
+    container_name: discovery-server
+    ports:
+      - "8761:8761"
+
+  auth-service:
+    build:
+      context: .
+      dockerfile: auth-service/Dockerfile
+    container_name: auth-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+      discovery-server:
+        condition: service_started
+    environment:
+      R2DBC_URL: r2dbc:postgresql://postgres:5432/auth_db
+      DB_USER: barber
+      DB_PASSWORD: barber
+      EUREKA_SERVER_URL: http://discovery-server:8761/eureka
+      JWT_SECRET: QmFyYmVyaWEtU3VwZXItU2VjcmV0LUtleS0yMDI2LU15LUN1c3RvbS1LZXktTWluaW11bS1MZW5ndGg=
+
+  client-service:
+    build:
+      context: .
+      dockerfile: client-service/Dockerfile
+    container_name: client-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+      discovery-server:
+        condition: service_started
+    environment:
+      R2DBC_URL: r2dbc:postgresql://postgres:5432/clients_db
+      DB_USER: barber
+      DB_PASSWORD: barber
+      EUREKA_SERVER_URL: http://discovery-server:8761/eureka
+      INTERNAL_GATEWAY_TOKEN: internal-gateway-token-2026
+
+  appointment-service:
+    build:
+      context: .
+      dockerfile: appointment-service/Dockerfile
+    container_name: appointment-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      discovery-server:
+        condition: service_started
+    environment:
+      R2DBC_URL: r2dbc:postgresql://postgres:5432/appointments_db
+      DB_USER: barber
+      DB_PASSWORD: barber
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      EUREKA_SERVER_URL: http://discovery-server:8761/eureka
+      INTERNAL_GATEWAY_TOKEN: internal-gateway-token-2026
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
+    container_name: api-gateway
+    depends_on:
+      discovery-server:
+        condition: service_started
+      auth-service:
+        condition: service_started
+      client-service:
+        condition: service_started
+      appointment-service:
+        condition: service_started
+    environment:
+      EUREKA_SERVER_URL: http://discovery-server:8761/eureka
+      JWT_SECRET: QmFyYmVyaWEtU3VwZXItU2VjcmV0LUtleS0yMDI2LU15LUN1c3RvbS1LZXktTWluaW11bS1MZW5ndGg=
+      INTERNAL_GATEWAY_TOKEN: internal-gateway-token-2026
+    ports:
+      - "8080:8080"
+
+volumes:
+  postgres_data:
